@@ -1,0 +1,57 @@
+services:
+  # LangGraph Server - AI Editorial Engine 主服務
+  langgraph-server:
+    build: .
+    ports:
+      - "2024:2024"  # LangGraph Studio 端口
+      - "8000:8000"  # FastAPI 端口 (備用)
+    environment:
+      - ENVIRONMENT=development
+      - DEBUG=true
+      - POSTGRES_URL=postgresql://postgres:password@postgres:5432/editorial_engine
+      - BASEROW_API_URL=${BASEROW_API_URL}
+      - BASEROW_API_TOKEN=${BASEROW_API_TOKEN}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - LANGCHAIN_TRACING_V2=true
+      - LANGCHAIN_API_KEY=${LANGCHAIN_API_KEY}
+      - LANGCHAIN_PROJECT=kripto-saat-editorial
+    depends_on:
+      - postgres
+    restart: unless-stopped
+    volumes:
+      - ./logs:/app/logs
+      - .:/app  # 開發模式：掛載原始碼以便即時修改
+
+  # PostgreSQL - LangGraph Platform 狀態持久化
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: editorial_engine
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  # pgAdmin - PostgreSQL 管理界面 (可選)
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@kriptosaat.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+    ports:
+      - "8082:80"
+    depends_on:
+      - postgres
+    profiles:
+      - debug
+
+volumes:
+  postgres_data:
+
+networks:
+  default:
+    name: ai-editorial-network

@@ -1,0 +1,10 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "react_chatbot": "./workflows/react_chatbot.py:app",
+    "react_agent_v2_simple": "./workflows/react_agent_v2_simple.py:app",
+    "react_agent_google_standard": "./workflows/react_agent_google_standard.py:graph",
+    "filter_workflow": "./workflows/filter_workflow.py:app"
+  },
+  "env": ".env"
+}
