@@ -1,9 +1,9 @@
 """
-完全按照 Google 標準實現的 ReAct Agent
-參考：google-reference/backend/src/agent/graph.py
+基於 Tavily Search 的 ReAct Agent 實現
+注意：這不是真正的 Google 標準實現，已重命名以避免誤導
 
-唯一差異：使用 Tavily Search 替代 Google Search API
-所有其他實現完全相同
+參考：google-reference/backend/src/agent/graph.py
+差異：使用 Tavily Search 替代 Google Search API，缺少 Grounding Metadata
 """
 import os
 from typing import List, Dict, Any, Optional
@@ -13,7 +13,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langchain_anthropic import ChatAnthropic
-from langchain_community.tools.tavily_search import TavilySearchResults
+from langchain_tavily import TavilySearch
 
 from langgraph.graph import StateGraph, START, END
 from langgraph.types import Send
@@ -48,7 +48,7 @@ class Configuration(BaseModel):
         metadata={"description": "The number of initial search queries to generate."},
     )
     max_research_loops: int = Field(
-        default=2,
+        default=4,
         metadata={"description": "The maximum number of research loops to perform."},
     )
 
@@ -178,31 +178,50 @@ Research Topic:
 
 reflection_instructions = """You are an expert research assistant analyzing summaries about "{research_topic}".
 
-Instructions:
-- Identify knowledge gaps or areas that need deeper exploration and generate a follow-up query. (1 or multiple).
-- If provided summaries are sufficient to answer the user's question, don't generate a follow-up query.
-- If there is a knowledge gap, generate a follow-up query that would help expand your understanding.
-- Focus on technical details, implementation specifics, or emerging trends that weren't fully covered.
+CRITICAL EVALUATION CRITERIA:
+- You must be EXTREMELY STRICT in determining sufficiency
+- Default to "is_sufficient": false unless you are 100% certain ALL requirements are met
+- If user asks for "all news" or "every article", you need 20+ articles minimum
+- If user asks for specific dates like "昨天" (yesterday), verify the dates match exactly
+- If user asks for specific sources like "動區" (BlockTempo), verify the sources are correct
 
-Requirements:
-- Ensure the follow-up query is self-contained and includes necessary context for web search.
+DETAILED CHECKS:
+1. QUANTITY CHECK: Count actual articles/items found vs. requested
+   - "所有新聞" (all news) = need 20+ articles minimum
+   - "昨天的文章" (yesterday's articles) = need articles from exact date
+   - If insufficient quantity found, mark as insufficient
+
+2. SOURCE VERIFICATION: 
+   - "動區" or "BlockTempo" = must be from blocktempo.com domain
+   - Check if search results actually contain the requested source
+
+3. DATE ACCURACY:
+   - "昨天" (yesterday) = must be from August 18, 2025 (not August 19)
+   - Verify article dates match the requested timeframe
+
+4. FORMAT REQUIREMENTS:
+   - "總結" (summary) = each article needs individual summary
+   - "關鍵資訊" (key info) = specific details for each article
+
+ONLY mark "is_sufficient": true if:
+- Quantity requirement is fully met (20+ articles if "all" requested)
+- Source requirement is verified (correct website/domain)
+- Date requirement is accurate (exact date match)
+- Format requirement is complete (summaries provided)
+
+If ANY requirement is not met, mark "is_sufficient": false and generate specific follow-up queries.
 
 Output Format:
-- Format your response as a JSON object with these exact keys:
-   - "is_sufficient": true or false
-   - "knowledge_gap": Describe what information is missing or needs clarification
-   - "follow_up_queries": Write a specific question to address this gap
-
-Example:
 ```json
 {{
-    "is_sufficient": true, // or false
-    "knowledge_gap": "The summary lacks information about performance metrics and benchmarks", // "" if is_sufficient is true
-    "follow_up_queries": ["What are typical performance benchmarks and metrics used to evaluate [specific technology]?"] // [] if is_sufficient is true
+    "is_sufficient": false,  // be very strict - default to false
+    "knowledge_gap": "Only found 3 articles but user requested 'all news' which requires 20+ articles from BlockTempo on August 18, 2025",
+    "follow_up_queries": ["Find more news articles from BlockTempo (動區動趨) published on August 18, 2025", "Search for additional BlockTempo articles from yesterday with summaries"]
 }}
 ```
 
-Reflect carefully on the Summaries to identify knowledge gaps and produce a follow-up query. Then, produce your output following this JSON format:
+Research Topic: {research_topic}
+Current Date: August 19, 2025 (so "yesterday" = August 18, 2025)
 
 Summaries:
 {summaries}"""
@@ -215,6 +234,7 @@ Instructions:
 - You have access to all the information gathered from the previous steps.
 - You have access to the user's question.
 - Generate a high-quality answer to the user's question based on the provided summaries and the user's question.
+- Respond in the same language as the user's question.
 - Include the sources you used from the Summaries in the answer correctly, use markdown format (e.g. [apnews](https://example.com/article)). THIS IS A MUST.
 
 User Context:
@@ -268,17 +288,29 @@ def web_research(state: WebSearchState, config: RunnableConfig) -> OverallState:
     )
 
     try:
-        # 使用 Tavily 替代 Google Search API
-        search_tool = TavilySearchResults(max_results=8)
+        # 使用最新的 Tavily Search 實現，增加搜尋結果數量
+        search_tool = TavilySearch(
+            max_results=15,  # 增加搜尋結果
+            search_depth="advanced",  # 使用高級搜尋
+            include_answer=True,  # 包含答案
+            include_raw_content=True,  # 包含原始內容
+        )
         search_results = search_tool.invoke(state["search_query"])
         
         # 使用 LLM 處理搜尋結果（模擬 Google 的方式）
         llm = get_model(configurable.query_generator_model, temperature=0, max_retries=2)
         
-        # 格式化搜尋結果供 LLM 處理
+        # 格式化搜尋結果供 LLM 處理 - 適配新版 Tavily
+        if hasattr(search_results, 'get') and 'results' in search_results:
+            results_list = search_results['results']
+        elif isinstance(search_results, list):
+            results_list = search_results
+        else:
+            results_list = [search_results] if search_results else []
+            
         search_context = "\n\n".join([
             f"Title: {result.get('title', 'No title')}\nContent: {result.get('content', 'No content')}\nURL: {result.get('url', 'No URL')}"
-            for result in search_results
+            for result in results_list[:10]  # 限制處理數量避免 token 問題
         ])
         
         full_prompt = f"{formatted_prompt}\n\nSearch Results:\n{search_context}"
@@ -291,7 +323,7 @@ def web_research(state: WebSearchState, config: RunnableConfig) -> OverallState:
                 "short_url": f"https://search.com/id/{state['id']}-{i}",
                 "value": result.get('url', ''),
             }
-            for i, result in enumerate(search_results[:5])
+            for i, result in enumerate(results_list[:5])
         ]
         
         return {

@@ -1,10 +1,13 @@
 {
   "dependencies": ["."],
   "graphs": {
+    "test_simple": "./workflows/test_simple_graph.py:graph",
     "react_chatbot": "./workflows/react_chatbot.py:app",
     "react_agent_v2_simple": "./workflows/react_agent_v2_simple.py:app",
-    "react_agent_google_standard": "./workflows/react_agent_google_standard.py:graph",
-    "filter_workflow": "./workflows/filter_workflow.py:app"
+    "react_agent_tavily_based": "./workflows/react_agent_tavily_based.py:graph",
+    "filter_workflow": "./workflows/filter_workflow.py:app",
+    "enhanced_react_agent": "./workflows/enhanced_react_agent.py:graph",
+    "google_subgraph": "./workflows/enhanced/google_subgraph.py:create_google_subgraph"
   },
   "env": ".env"
 }

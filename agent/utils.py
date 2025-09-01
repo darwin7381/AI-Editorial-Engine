@@ -111,3 +111,7 @@ def identify_knowledge_gaps(results: List[str], requirements: Dict[str, Any]) ->
             gaps.append("缺少最新時間信息")
     
     return gaps if gaps else ["信息基本完整"]
+
+
+
+

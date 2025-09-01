@@ -86,3 +86,7 @@ def read_webpage(url: str) -> str:
 
 # 工具列表
 tools = [search_web, read_webpage]
+
+
+
+
