@@ -81,12 +81,14 @@ class EnhancedOverallState(TypedDict):
     # 用戶意圖理解
     user_intent_analysis: dict
     structured_requirements: dict
+    time_context: dict
     preliminary_task_breakdown: dict
     enriched_user_context: dict
     original_user_request: str
     
     # 策略推理
     current_strategy: str
+    execution_plan: dict
     information_gaps: list
     next_action: str
     task_list: Annotated[list, task_list_reducer]
@@ -124,6 +126,7 @@ class OriginalOverallState(TypedDict):
     max_research_loops: int
     research_loop_count: int
     reasoning_model: str
+    strategic_plan: dict  # 新增：傳遞Strategic Reasoning的計劃
 
 
 class ReflectionState(TypedDict):
@@ -151,13 +154,14 @@ def map_enhanced_to_original_state(enhanced_state: EnhancedOverallState) -> Orig
     """將 Enhanced 狀態映射為 Google 原始狀態"""
     return {
         "messages": enhanced_state["messages"],
-        "search_query": enhanced_state["search_query"],
-        "web_research_result": enhanced_state["web_research_result"],
+        "search_query": [],  # 每次進入Google子圖都重置，避免累積
+        "web_research_result": [],  # 每次重置，讓Google子圖獨立運作
         "sources_gathered": enhanced_state["sources_gathered"],
         "initial_search_query_count": enhanced_state["initial_search_query_count"],
         "max_research_loops": enhanced_state["max_research_loops"],
         "research_loop_count": enhanced_state["research_loop_count"],
         "reasoning_model": enhanced_state["reasoning_model"],
+        "strategic_plan": enhanced_state.get("strategic_plan", {}),  # 傳遞Strategic計劃
     }
 
 
@@ -166,13 +170,15 @@ def map_original_to_enhanced_state(
     enhanced_state: EnhancedOverallState
 ) -> EnhancedOverallState:
     """將 Google 原始狀態結果映射回 Enhanced 狀態"""
-    # 更新 Google 相關字段
+    # 只更新必要字段，保持 Enhanced 狀態的累積機制
     enhanced_state.update({
         "messages": original_state["messages"],
-        "search_query": original_state["search_query"],
-        "web_research_result": original_state["web_research_result"],
+        # 不更新 search_query，讓它保持 Enhanced 的累積
+        # 不更新 web_research_result，讓它保持 Enhanced 的累積  
         "sources_gathered": original_state["sources_gathered"],
         "research_loop_count": original_state["research_loop_count"],
     })
+    
+    # Google 的結果會通過 operator.add 自動累積，不需要手動處理
     
     return enhanced_state

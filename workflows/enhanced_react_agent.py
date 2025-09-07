@@ -16,7 +16,7 @@ from workflows.enhanced.enhanced_graph import (
 )
 from workflows.enhanced.enhanced_state import EnhancedOverallState
 from workflows.enhanced.google_subgraph import create_google_subgraph
-from workflows.enhanced.editorial_subgraph import create_editorial_subgraph
+# editorial_subgraph 已移除
 
 import logging
 
@@ -34,5 +34,5 @@ __all__ = [
     "run_enhanced_research",
     "EnhancedOverallState",
     "create_google_subgraph",
-    "create_editorial_subgraph"
+# "create_editorial_subgraph"  # 已移除
 ]

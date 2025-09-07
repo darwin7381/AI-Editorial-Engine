@@ -217,7 +217,11 @@ def get_citations(response, resolved_urls_map):
     ):
         return citations
 
-    for support in candidate.grounding_metadata.grounding_supports:
+    grounding_supports = candidate.grounding_metadata.grounding_supports
+    if not grounding_supports:
+        return citations
+        
+    for support in grounding_supports:
         citation = {}
 
         # 確保段落資訊存在
@@ -368,12 +372,16 @@ def generate_query(state: OverallState, config: RunnableConfig) -> QueryGenerati
     )
     structured_llm = llm.with_structured_output(SearchQueryList)
 
-    # 格式化 prompt
+    # Format the prompt - 完全按照Google原始方式
     current_date = get_current_date()
+    
+    # 使用 Google 原始的 research_topic 獲取方式
+    research_topic = get_research_topic(state["messages"])
+    
     formatted_prompt = query_writer_instructions.format(
         current_date=current_date,
-        research_topic=get_research_topic(state["messages"]),
-        number_queries=state["initial_search_query_count"],
+        research_topic=research_topic,
+        number_queries=configurable.number_of_initial_queries,
     )
     
     # 生成搜尋查詢

@@ -1,23 +1,13 @@
 """
-Enhanced Strategic Reasoning Node - 基於 Context Engineering 的策略推理節點
-實現角色上下文、記憶管理、動態策略生成和智能工作交接
+Strategic Reasoning with Complete Context - 完整上下文的策略推理節點
+給 Agent 完整清楚的角色定義和環境說明，不用正則表達式解析
 """
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from langchain_core.runnables import RunnableConfig
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
-try:
-    from langgraph.store.base import BaseStore
-except ImportError:
-    class BaseStore:
-        def search(self, namespace, query, limit=5):
-            return []
-        def put(self, namespace, key, value):
-            pass
 import os
 import logging
-import json
-import uuid
 from datetime import datetime
 
 from workflows.enhanced.enhanced_state import EnhancedOverallState
@@ -25,513 +15,280 @@ from workflows.enhanced.enhanced_state import EnhancedOverallState
 logger = logging.getLogger(__name__)
 
 
-class StrategyDecision(BaseModel):
-    """策略決策結構"""
-    strategy_type: str = Field(description="策略類型")
-    execution_approach: str = Field(description="執行方法")
-    tool_selection: List[str] = Field(description="選擇的工具列表")
-    priority_sequence: List[str] = Field(description="優先執行順序")
-    quality_threshold: float = Field(description="品質閾值")
-    risk_assessment: List[str] = Field(description="風險評估")
-    success_criteria: List[str] = Field(description="成功標準")
-    contingency_plans: List[str] = Field(description="應急計劃")
+class ToolAction(BaseModel):
+    """工具使用行動"""
+    tool_name: str = Field(description="要使用的工具名稱")
+    action_description: str = Field(description="用這個工具要做什麼事")
+    expected_outcome: str = Field(description="預期達成的結果")
 
 
-class WorkflowHandoff(BaseModel):
-    """工作交接結構"""
-    from_node: str = Field(description="來源節點")
-    to_node: str = Field(description="目標節點")
-    handoff_summary: str = Field(description="交接摘要")
-    key_insights: List[str] = Field(description="關鍵洞察")
-    execution_instructions: List[str] = Field(description="執行指令")
-    context_priorities: List[str] = Field(description="上下文優先級")
-    expected_outcomes: List[str] = Field(description="預期結果")
+class TaskItem(BaseModel):
+    """任務項目"""
+    id: str = Field(description="任務ID")
+    description: str = Field(description="任務描述")
+    status: str = Field(description="任務狀態：pending, in_progress, completed")
+    priority: float = Field(description="優先級 0.0-1.0")
+
+class ExecutionPlan(BaseModel):
+    """執行計劃"""
+    next_flow: str = Field(description="下一個要執行的流程")
+    tool_actions: List[ToolAction] = Field(description="具體的工具使用計劃")
+    task_breakdown: List[TaskItem] = Field(description="任務分解列表")
+    checkpoints: List[str] = Field(description="檢查點清單")
+    quality_threshold: float = Field(description="品質要求 0.0-1.0")
+    reasoning: str = Field(description="策略推理說明")
 
 
-class ContextMemoryManager:
-    """上下文記憶管理器"""
-    
-    def __init__(self, store: BaseStore, user_id: str):
-        self.store = store
-        self.user_id = user_id
-        self.namespace = ("strategic_reasoning", user_id)
-    
-    def remember_successful_strategy(self, intent_pattern: str, strategy: dict, outcome: dict):
-        """記住成功的策略模式"""
-        memory_entry = {
-            "id": str(uuid.uuid4()),
-            "timestamp": datetime.now().isoformat(),
-            "intent_pattern": intent_pattern,
-            "successful_strategy": strategy,
-            "outcome_metrics": outcome,
-            "context_factors": self._extract_context_factors(strategy)
-        }
-        
-        try:
-            self.store.put(self.namespace, memory_entry["id"], memory_entry)
-            logger.info(f"記錄成功策略: {intent_pattern}")
-        except Exception as e:
-            logger.warning(f"策略記憶儲存失敗: {e}")
-    
-    def retrieve_similar_strategies(self, current_intent: dict, limit: int = 5) -> List[dict]:
-        """檢索相似的策略經驗"""
-        search_query = self._build_search_query(current_intent)
-        
-        try:
-            memories = list(self.store.search(self.namespace, query=search_query, limit=limit))
-            return [memory.value for memory in memories if hasattr(memory, 'value')]
-        except Exception as e:
-            logger.warning(f"策略記憶檢索失敗: {e}")
-            return []
-    
-    def _extract_context_factors(self, strategy: dict) -> dict:
-        """提取上下文因素"""
-        return {
-            "complexity": strategy.get("complexity_level", "medium"),
-            "domain": strategy.get("domain", "general"),
-            "tools_used": strategy.get("tools", []),
-            "success_rate": strategy.get("success_rate", 0.5)
-        }
-    
-    def _build_search_query(self, intent: dict) -> str:
-        """構建搜索查詢"""
-        components = [
-            intent.get("user_goal", ""),
-            " ".join(intent.get("intent_categories", [])),
-            intent.get("domain_context", ""),
-            intent.get("complexity_assessment", "")
-        ]
-        return " ".join(filter(None, components))
-
-
-def strategic_reasoning(state: EnhancedOverallState, config: RunnableConfig, *, store: BaseStore) -> dict:
+def strategic_reasoning(state: EnhancedOverallState, config: RunnableConfig, *, store) -> dict:
     """
-    🧠 增強型策略推理節點：基於 Context Engineering 的智能策略制定
-    
-    角色定位：策略制定專家，負責將意圖分析轉化為具體的執行策略
-    工作流位置：接收意圖理解專家的分析，為執行節點提供策略指導
+    🧠 策略推理與執行規劃專家
     """
     
-    # 1. 建立角色上下文
-    role_context = build_role_context()
-    
-    # 2. 獲取和處理輸入上下文
+    # 獲取完整的前置輸出
     intent_analysis = state.get("user_intent_analysis", {})
-    structured_requirements = state.get("structured_requirements", {})
-    task_breakdown = state.get("preliminary_task_breakdown", {})
-    enriched_context = state.get("enriched_user_context", {})
+    requirements = state.get("structured_requirements", {})
+    time_context = state.get("time_context", {})
+    current_results = state.get("web_research_result", [])
+    current_iteration = state.get("execution_count", 0)
     
-    # 3. 初始化記憶管理器
-    user_id = config.get("configurable", {}).get("user_id", "default_user")
-    memory_manager = ContextMemoryManager(store, user_id)
-    
-    # 4. 檢索相似策略經驗
-    similar_strategies = memory_manager.retrieve_similar_strategies(intent_analysis)
-    
-    # 5. 分析當前執行狀況
-    current_state_analysis = analyze_current_execution_state(state)
-    
-    # 6. 生成動態策略
-    strategy_decision = generate_dynamic_strategy(
-        intent_analysis,
-        structured_requirements,
-        task_breakdown,
-        enriched_context,
-        similar_strategies,
-        current_state_analysis,
-        role_context
-    )
-    
-    # 7. 準備工作交接
-    handoff_context = prepare_workflow_handoff(
-        strategy_decision,
-        intent_analysis,
-        current_state_analysis
-    )
-    
-    # 8. 記錄策略決策（為未來學習）
-    record_strategy_decision(memory_manager, intent_analysis, strategy_decision)
-    
-    return {
-        "current_strategy": strategy_decision.dict() if hasattr(strategy_decision, 'dict') else strategy_decision,
-        "handoff_context": handoff_context.dict() if hasattr(handoff_context, 'dict') else handoff_context,
-        "information_gaps": identify_execution_gaps(current_state_analysis, strategy_decision),
-        "next_action": determine_optimal_next_action(strategy_decision, current_state_analysis),
-        "reasoning_context": {
-            "role_context": role_context,
-            "similar_strategies_count": len(similar_strategies),
-            "strategy_confidence": calculate_strategy_confidence(strategy_decision, similar_strategies),
-            "execution_readiness": assess_execution_readiness(current_state_analysis, strategy_decision)
-        }
-    }
-
-
-def build_role_context() -> dict:
-    """建立角色上下文"""
-    return {
-        "identity": "策略制定專家 (Strategic Planning Expert)",
-        "current_task": "基於意圖理解結果制定最優執行策略",
-        "workflow_position": "第二個節點：意圖理解 → [策略推理] → 執行節點",
-        "responsibilities": [
-            "分析意圖理解結果並制定執行策略",
-            "選擇最適合的工具和執行方法",
-            "評估風險並制定應急計劃",
-            "為執行節點提供清晰的指導"
-        ],
-        "handoff_targets": [
-            "google_flow (Google搜索執行)",
-            "editorial_flow (編輯工作流程)",
-            "finalize_answer (直接完成回答)"
-        ],
-        "success_criteria": [
-            "制定明確可執行的策略",
-            "選擇最適合的工具組合",
-            "提供清晰的執行指導",
-            "預測和規避潛在風險"
-        ]
-    }
-
-
-def analyze_current_execution_state(state: EnhancedOverallState) -> dict:
-    """分析當前執行狀態"""
-    return {
-        "available_information": {
-            "search_results": len(state.get("web_research_result", [])),
-            "sources_count": len(state.get("sources_gathered", [])),
-            "completed_tasks": len(state.get("completed_tasks", [])),
-            "total_tasks": len(state.get("task_list", []))
-        },
-        "execution_history": {
-            "loop_count": state.get("research_loop_count", 0),
-            "max_loops": state.get("max_research_loops", 2),
-            "execution_count": state.get("execution_count", 0)
-        },
-        "quality_metrics": {
-            "readiness_score": state.get("overall_readiness_score", 0.0),
-            "satisfaction_likelihood": state.get("user_satisfaction_likelihood", 0.0)
-        },
-        "resource_status": {
-            "context_length": estimate_context_length(state),
-            "processing_time": estimate_processing_time(state)
-        }
-    }
-
-
-def generate_dynamic_strategy(
-    intent_analysis: dict,
-    structured_requirements: dict,
-    task_breakdown: dict,
-    enriched_context: dict,
-    similar_strategies: List[dict],
-    current_state: dict,
-    role_context: dict
-) -> dict:
-    """基於 LLM 生成動態策略"""
-    
+    # 初始化 LLM
     llm = ChatGoogleGenerativeAI(
         model="gemini-2.5-flash",
-        temperature=0.2,
+        temperature=0.1,
         max_retries=2,
         api_key=os.getenv("GEMINI_API_KEY"),
     )
     
-    strategy_prompt = f"""
-    {role_context['identity']}，你正在處理 Enhanced ReAct Workflow 的策略制定階段。
-
-    【你的角色與責任】
-    - 身份：{role_context['identity']}
-    - 當前任務：{role_context['current_task']}
-    - 工作流位置：{role_context['workflow_position']}
-    - 接手者：{', '.join(role_context['handoff_targets'])}
-
-    【輸入分析結果】
-    用戶最終目標：{intent_analysis.get('user_goal', '未明確')}
-    意圖類別：{intent_analysis.get('intent_categories', [])}
-    複雜度評估：{intent_analysis.get('complexity_assessment', '未評估')}
+    # 使用結構化輸出，避免正則表達式
+    structured_llm = llm.with_structured_output(ExecutionPlan)
     
-    明確需求：{structured_requirements.get('explicit_requirements', [])}
-    隱含需求：{structured_requirements.get('implicit_requirements', [])}
-    
-    任務分解：{len(task_breakdown.get('task_hierarchy', []))} 個任務
-    關鍵路徑：{task_breakdown.get('critical_path', [])}
-    
-    領域上下文：{enriched_context.get('domain_context', '未識別')}
-    推薦方法：{enriched_context.get('recommended_approach', '未定義')}
-    潛在挑戰：{enriched_context.get('potential_challenges', [])}
-    風險因素：{enriched_context.get('risk_factors', [])}
+    if current_iteration == 0:
+        # 初始規劃 - 完整上下文
+        prompt = f"""
+【你的身份】
+你是一個策略推理與執行規劃專家。
 
-    【當前執行狀態】
-    已有信息：{current_state['available_information']}
-    執行歷史：{current_state['execution_history']}
-    品質指標：{current_state['quality_metrics']}
+【你的工作環境】
+- 你在一個 Enhanced ReAct Workflow 系統中工作
+- 這是一個 AI 工作流，支持多輪循環執行，直到完全滿足用戶需求
+- 你是第二個節點：Strategic Reasoning（策略推理）
+- 你的工作是基於前面的意圖分析，制定詳細的執行策略和計劃
 
-    【歷史成功策略】
-    找到 {len(similar_strategies)} 個相似的成功策略案例。
+【你的具體角色】
+- 你是策略制定專家，專門基於需求分析制定可執行的計劃
+- 你不負責執行具體操作，那是後續執行節點的工作
+- 你不需要重新分析用戶需求，前面的 Intent Understanding 專家已經完成了
+- 你的策略計劃會成為後續執行的重要指導
 
-    【請制定最優策略】
-    基於以上分析，請制定具體的執行策略，包括：
+【後續工作流程】
+你制定策略後，工作流會這樣進行：
+1. 下一個節點：Acting 專家會根據你選擇的流程進行路由
+2. 然後：執行系統（如 Google Flow）會調用各種工具執行具體操作
+3. 接著：Observing 專家會評估執行結果和品質
+4. 最後：根據評估決定是否需要回到你這裡進行下一輪策略調整
+5. 循環：直到完全滿足用戶需求或達到品質標準
 
-    **策略類型**：[根據任務特性選擇：research_intensive/editorial_workflow/information_gathering/general_inquiry]
+【前置分析結果】（來自 Intent Understanding 專家）
+用戶的真正目標：{intent_analysis.get('user_goal', '未明確')}
 
-    **執行方法**：[選擇最適合的方法：sequential/parallel/iterative/adaptive]
+具體時間要求：{time_context.get('yesterday_date', '未知日期')}
+時間範圍：{time_context.get('yesterday_start', '未知')} 到 {time_context.get('yesterday_end', '未知')}
 
-    **工具選擇**：[選擇最適合的工具組合，可選：google_search/web_scraping/content_analysis/editorial_tools]
+用戶明確要求：
+{chr(10).join(f'- {req}' for req in requirements.get('explicit_requirements', []))}
 
-    **優先執行順序**：
-    1. [第一優先行動]
-    2. [第二優先行動]
-    3. [第三優先行動]
+用戶隱含需求：
+{chr(10).join(f'- {req}' for req in requirements.get('implicit_requirements', []))}
 
-    **品質閾值**：[0.0-1.0，根據任務重要性設定]
+約束條件：
+{chr(10).join(f'- {constraint}' for constraint in requirements.get('constraints', []))}
 
-    **風險評估**：
-    - [主要風險1]
-    - [主要風險2]
+複雜度評估：{intent_analysis.get('complexity_assessment', '未評估')}
 
-    **成功標準**：
-    - [成功標準1]
-    - [成功標準2]
+Intent Understanding 專家的策略建議：
+{chr(10).join(f'- {suggestion}' for suggestion in intent_analysis.get('strategy_suggestions', []))}
 
-    **應急計劃**：
-    - [應急方案1]
-    - [應急方案2]
+【系統可用資源】
+執行流程選項（你必須從中選擇一個）：
+- google_flow：搜索和研究流程，包含網路搜索、內容分析、多輪反思循環，適合需要外部信息收集的任務
+- synthesis_flow：綜合分析流程，適合需要分析整理現有信息的任務
 
-    請提供詳細且實用的策略，確保執行節點能夠清楚地理解和執行。
-    """
-    
-    try:
-        strategy_response = llm.invoke(strategy_prompt)
-        strategy_text = strategy_response.content
-        
-        # 解析 LLM 回應
-        parsed_strategy = parse_strategy_response(strategy_text)
-        
-        return parsed_strategy
-        
-    except Exception as e:
-        logger.error(f"策略生成失敗: {e}")
-        return generate_fallback_strategy(intent_analysis, current_state)
+**重要：next_flow 必須是 "google_flow" 或 "synthesis_flow" 其中之一**
 
+【你的具體任務】
+基於 Intent Understanding 專家的深度分析，制定詳細的執行策略。
 
-def parse_strategy_response(strategy_text: str) -> dict:
-    """解析策略回應"""
-    import re
-    
-    strategy = {
-        "strategy_type": "general_inquiry",
-        "execution_approach": "sequential",
-        "tool_selection": ["google_search"],
-        "priority_sequence": ["基礎搜索", "整理回答"],
-        "quality_threshold": 0.7,
-        "risk_assessment": ["執行失敗風險"],
-        "success_criteria": ["提供有用回答"],
-        "contingency_plans": ["重新嘗試搜索"]
-    }
-    
-    # 提取策略類型
-    strategy_type_match = re.search(r'\*\*策略類型\*\*[：:]\s*\[?([^\]]+)\]?', strategy_text)
-    if strategy_type_match:
-        strategy["strategy_type"] = strategy_type_match.group(1).strip()
-    
-    # 提取執行方法
-    execution_match = re.search(r'\*\*執行方法\*\*[：:]\s*\[?([^\]]+)\]?', strategy_text)
-    if execution_match:
-        strategy["execution_approach"] = execution_match.group(1).strip()
-    
-    # 提取工具選擇
-    tools_match = re.search(r'\*\*工具選擇\*\*[：:]\s*\[([^\]]+)\]', strategy_text)
-    if tools_match:
-        tools_text = tools_match.group(1)
-        strategy["tool_selection"] = [tool.strip() for tool in tools_text.split('/')]
-    
-    # 提取優先順序
-    priority_match = re.search(r'\*\*優先執行順序\*\*[：:]\s*(.+?)(?=\n\*\*|\n\n|$)', strategy_text, re.DOTALL)
-    if priority_match:
-        priority_lines = re.findall(r'\d+\.\s*(.+)', priority_match.group(1))
-        strategy["priority_sequence"] = [line.strip() for line in priority_lines]
-    
-    # 提取品質閾值
-    quality_match = re.search(r'\*\*品質閾值\*\*[：:]\s*([0-9.]+)', strategy_text)
-    if quality_match:
-        try:
-            strategy["quality_threshold"] = float(quality_match.group(1))
-        except ValueError:
-            pass
-    
-    # 提取風險評估
-    risk_match = re.search(r'\*\*風險評估\*\*[：:]\s*(.+?)(?=\n\*\*|\n\n|$)', strategy_text, re.DOTALL)
-    if risk_match:
-        risks = re.findall(r'-\s*(.+)', risk_match.group(1))
-        strategy["risk_assessment"] = [risk.strip() for risk in risks]
-    
-    # 提取成功標準
-    success_match = re.search(r'\*\*成功標準\*\*[：:]\s*(.+?)(?=\n\*\*|\n\n|$)', strategy_text, re.DOTALL)
-    if success_match:
-        criteria = re.findall(r'-\s*(.+)', success_match.group(1))
-        strategy["success_criteria"] = [criterion.strip() for criterion in criteria]
-    
-    # 提取應急計劃
-    contingency_match = re.search(r'\*\*應急計劃\*\*[：:]\s*(.+?)(?=\n\*\*|\n\n|$)', strategy_text, re.DOTALL)
-    if contingency_match:
-        plans = re.findall(r'-\s*(.+)', contingency_match.group(1))
-        strategy["contingency_plans"] = [plan.strip() for plan in plans]
-    
-    return strategy
+【重要認知】
+你在Enhanced ReAct Workflow中，這是一個迭代式的問題解決框架：
+- 你可以進行多輪策略調整和執行
+- 有些複雜任務需要假設、驗證、然後持續推進
+- 如果第一輪執行不完整，Observing專家會評估並要求調整
+- 這是正常的ReAct循環：推理→行動→觀察→再推理
+- 不是所有任務都能一次性完美解決
+- 當前日期：{datetime.now().strftime("%Y年%m月%d日")}（用於時間相關任務的參考）
 
+【搜索策略智能調整】
+當你選擇 google_flow 時，要考慮搜索策略的層次：
+- 第一輪：通常先用綜合性查詢測試目標
+- 如果綜合查詢效果不佳，下一輪應該考慮拆解式策略
+- Google Flow 會自動根據 reflection 結果進行查詢拆解
+- 你的任務是制定搜索的總體策略和方向，具體的查詢拆解由 Google Flow 處理
 
-def prepare_workflow_handoff(strategy_decision: dict, intent_analysis: dict, current_state: dict) -> dict:
-    """準備工作交接上下文"""
-    
-    next_node = determine_optimal_next_action(strategy_decision, current_state)
-    
-    handoff = {
-        "from_node": "strategic_reasoning",
-        "to_node": next_node,
-        "handoff_summary": f"策略制定完成，採用 {strategy_decision.get('strategy_type', '通用')} 策略，執行方法為 {strategy_decision.get('execution_approach', '順序執行')}",
-        "key_insights": [
-            f"用戶目標：{intent_analysis.get('user_goal', '未明確')}",
-            f"複雜度：{intent_analysis.get('complexity_assessment', '中等')}",
-            f"推薦工具：{', '.join(strategy_decision.get('tool_selection', ['google_search']))}"
-        ],
-        "execution_instructions": strategy_decision.get("priority_sequence", ["執行基本搜索"]),
-        "context_priorities": [
-            "保持用戶目標的清晰度",
-            "遵循策略制定的品質標準",
-            "注意風險因素和應急計劃"
-        ],
-        "expected_outcomes": strategy_decision.get("success_criteria", ["提供有用的回答"])
-    }
-    
-    return handoff
+【策略制定原則】
+1. 分析任務的複雜度和信息需求
+2. 選擇最適合的執行流程
+3. 制定可執行的計劃步驟
+4. 設定合理的品質標準和檢查點
+5. 為可能的多輪調整做好準備
 
+【執行計劃格式要求】
+next_flow: "google_flow" 或 "synthesis_flow"
 
-def determine_optimal_next_action(strategy_decision: dict, current_state: dict) -> str:
-    """確定最優的下一步行動"""
-    
-    strategy_type = strategy_decision.get("strategy_type", "general_inquiry")
-    tool_preference = strategy_decision.get("tool_selection", ["google_search"])[0]
-    
-    # 基於策略類型和工具偏好決定下一個節點
-    if strategy_type in ["editorial_workflow", "content_curation"]:
-        return "editorial_flow"
-    elif "web_scraping" in tool_preference or "content_analysis" in tool_preference:
-        return "google_flow"  # 使用 Google 流程處理複雜搜索
-    elif current_state["quality_metrics"]["readiness_score"] > 0.8:
-        return "finalize_answer"
+tool_actions: [具體的執行步驟計劃]
+
+task_breakdown: [將任務分解為可追蹤的子任務，每個包含id, description, status, priority]
+
+checkpoints: [關鍵驗證點]
+
+quality_threshold: 0.8-0.95之間的數值
+
+reasoning: [策略選擇理由和執行重點]
+
+請制定通用的執行策略，並將任務分解為可追蹤的子任務。
+"""
     else:
-        return "google_flow"
+        # 策略調整 - 基於執行結果
+        prompt = f"""
+【你的身份與當前狀況】
+你是策略推理專家，現在需要基於執行結果調整策略。
 
+【執行情況分析】
+- 這是第 {current_iteration + 1} 輪策略調整
+- 原始目標：{intent_analysis.get('user_goal', '未明確')}
+- 時間要求：{time_context.get('yesterday_date', '未知')}
 
-def identify_execution_gaps(current_state: dict, strategy_decision: dict) -> List[str]:
-    """識別執行缺口"""
-    gaps = []
+【當前執行結果評估】
+執行系統已獲得 {len(current_results)} 個結果：
+{chr(10).join(f'結果{i+1}：{result.get("content", str(result))[:150] if isinstance(result, dict) else str(result)[:150]}...' for i, result in enumerate(current_results[:5]))}
+
+【關鍵評估問題】
+你需要分析：
+1. 當前結果是否滿足了用戶的核心需求？
+   - 是否找到了目標媒體網站？
+   - 是否找到了完整的文章列表？
+   - 是否提取了所需的詳細信息？
+   - 是否確保了時間篩選的準確性？
+
+2. 如果不滿足，具體缺少什麼？
+   - 信息不完整？需要更深入的搜索？
+   - 需要不同的搜索策略？
+   - 需要更精確的內容提取？
+
+3. 下一步應該採取什麼行動？
+   - 需要使用哪些具體工具？
+   - 需要什麼樣的搜索關鍵詞？
+   - 需要什麼樣的內容處理？
+
+【可用執行資源】
+執行流程選項（你必須從中選擇一個）：
+- google_flow：搜索和研究流程，包含網路搜索、內容分析、多輪反思循環，適合需要外部信息收集的任務
+- synthesis_flow：綜合分析流程，適合需要分析整理現有信息的任務
+
+**重要：next_flow 必須是 "google_flow" 或 "synthesis_flow" 其中之一**
+
+【策略調整任務】
+基於執行結果，制定針對性的改進計劃。
+
+【ReAct循環認知】
+你在Enhanced ReAct Workflow中，這是正常的迭代式問題解決過程：
+- 推理→行動→觀察→再推理的循環
+- 複雜任務通常需要多輪假設、驗證、調整
+- 第一輪可能只是探索性的，後續輪次會更精確
+- 這是ReAct框架的核心特性，不是失敗
+- 當前日期：{datetime.now().strftime("%Y年%m月%d日")}（用於時間判斷參考）
+
+【調整策略要求】
+分析當前執行結果，制定改進策略：
+
+next_flow: [選擇最適合的執行流程]
+
+tool_actions: [針對發現問題的改進行動]
+
+checkpoints: [驗證改進效果的標準]
+
+quality_threshold: [調整後的品質要求]
+
+reasoning: [問題分析和調整策略的理由]
+
+請制定通用的改進策略。
+"""
     
-    # 檢查信息充足性
-    if current_state["available_information"]["search_results"] < 1:
-        gaps.append("缺少基本搜索結果")
-    
-    # 檢查品質要求
-    required_quality = strategy_decision.get("quality_threshold", 0.7)
-    current_quality = current_state["quality_metrics"]["readiness_score"]
-    
-    if current_quality < required_quality:
-        gaps.append(f"品質未達標準 ({current_quality:.2f} < {required_quality:.2f})")
-    
-    # 檢查任務完成度
-    available_info = current_state["available_information"]
-    if available_info["completed_tasks"] < available_info["total_tasks"] * 0.5:
-        gaps.append("任務完成度不足")
-    
-    return gaps
-
-
-def generate_fallback_strategy(intent_analysis: dict, current_state: dict) -> dict:
-    """生成後備策略"""
-    return {
-        "strategy_type": "general_inquiry",
-        "execution_approach": "sequential",
-        "tool_selection": ["google_search"],
-        "priority_sequence": ["基礎搜索", "整理回答"],
-        "quality_threshold": 0.6,
-        "risk_assessment": ["策略生成失敗，使用後備方案"],
-        "success_criteria": ["提供基本回答"],
-        "contingency_plans": ["重新嘗試策略生成"]
-    }
-
-
-def calculate_strategy_confidence(strategy_decision: dict, similar_strategies: List[dict]) -> float:
-    """計算策略信心度"""
-    base_confidence = 0.7
-    
-    # 基於歷史經驗調整
-    if similar_strategies:
-        success_rate = sum(s.get("outcome_metrics", {}).get("success_rate", 0.5) for s in similar_strategies) / len(similar_strategies)
-        base_confidence += (success_rate - 0.5) * 0.3
-    
-    # 基於策略完整性調整
-    required_fields = ["strategy_type", "execution_approach", "tool_selection", "success_criteria"]
-    completeness = sum(1 for field in required_fields if strategy_decision.get(field)) / len(required_fields)
-    base_confidence *= completeness
-    
-    return min(base_confidence, 1.0)
-
-
-def assess_execution_readiness(current_state: dict, strategy_decision: dict) -> float:
-    """評估執行就緒度"""
-    readiness_factors = [
-        current_state["quality_metrics"]["readiness_score"],
-        min(strategy_decision.get("quality_threshold", 0.7), 1.0),
-        1.0 if strategy_decision.get("tool_selection") else 0.5,
-        1.0 if strategy_decision.get("success_criteria") else 0.5
-    ]
-    
-    return sum(readiness_factors) / len(readiness_factors)
-
-
-def record_strategy_decision(memory_manager: ContextMemoryManager, intent_analysis: dict, strategy_decision: dict):
-    """記錄策略決策供未來學習"""
     try:
-        intent_pattern = f"{intent_analysis.get('user_goal', '')} | {' '.join(intent_analysis.get('intent_categories', []))}"
+        execution_plan = structured_llm.invoke(prompt)
         
-        # 這裡暫時記錄，實際的結果評估會在執行完成後進行
-        outcome_placeholder = {
-            "timestamp": datetime.now().isoformat(),
-            "strategy_applied": True,
-            "preliminary_confidence": calculate_strategy_confidence(strategy_decision, [])
+        return {
+            "current_strategy": {
+                "selected_flow": execution_plan.next_flow,
+                "quality_threshold": execution_plan.quality_threshold,
+                "reasoning": execution_plan.reasoning
+            },
+            "execution_plan": {
+                "tool_actions": [action.dict() for action in execution_plan.tool_actions],
+                "checkpoints": execution_plan.checkpoints,
+                "total_actions": len(execution_plan.tool_actions)
+            },
+            "task_list": [task.dict() for task in execution_plan.task_breakdown],
+            "next_action": execution_plan.next_flow,
+            "iteration_context": {
+                "current_iteration": current_iteration + 1,
+                "planning_mode": "initial" if current_iteration == 0 else "adjustment"
+            }
         }
         
-        memory_manager.remember_successful_strategy(intent_pattern, strategy_decision, outcome_placeholder)
-        
     except Exception as e:
-        logger.warning(f"策略決策記錄失敗: {e}")
+        logger.error(f"策略規劃失敗: {e}")
+        # 簡單後備計劃，不用複雜解析
+        return {
+            "current_strategy": {
+                "selected_flow": "google_flow",
+                "quality_threshold": 0.7,
+                "reasoning": "策略規劃失敗，使用基礎搜索"
+            },
+            "execution_plan": {
+                "tool_actions": [
+                    {
+                        "tool_name": "google_search",
+                        "action_description": "搜索動區相關信息",
+                        "expected_outcome": "找到動區網站"
+                    }
+                ],
+                "checkpoints": ["檢查是否找到相關信息"],
+                "total_actions": 1
+            },
+            "next_action": "google_flow",
+            "error": str(e)
+        }
 
 
-# 輔助函數
-def estimate_context_length(state: EnhancedOverallState) -> int:
-    """估算上下文長度"""
-    total_length = 0
+def intelligent_action_selector(state: EnhancedOverallState, config: RunnableConfig, *, store) -> dict:
+    """
+    🎯 Acting 節點：路由到適當的執行流程
     
-    # 估算各個字段的長度
-    for key, value in state.items():
-        if isinstance(value, str):
-            total_length += len(value)
-        elif isinstance(value, (list, dict)):
-            total_length += len(str(value))
+    Strategic Reasoning已經制定了詳細的執行計劃，
+    現在路由到Google Flow讓它使用真正的Google Search API和Grounding技術執行
+    """
     
-    return total_length
-
-
-def estimate_processing_time(state: EnhancedOverallState) -> float:
-    """估算處理時間"""
-    # 基於執行歷史估算
-    execution_count = state.get("execution_count", 0)
-    return min(execution_count * 2.0 + 5.0, 60.0)  # 最多60秒
-
-
-def intelligent_action_selector(state: EnhancedOverallState) -> str:
-    """智能行動選擇器"""
+    # 獲取Strategic Reasoning的決策
     next_action = state.get("next_action", "google_flow")
+    execution_plan = state.get("execution_plan", {})
+    tool_actions = execution_plan.get("tool_actions", [])
     
-    logger.info(f"🎯 策略推理完成，選擇執行流程: {next_action}")
+    logger.info(f"🎯 Acting 節點路由到: {next_action}")
+    logger.info(f"  - Strategic Reasoning制定了 {len(tool_actions)} 個執行步驟")
+    logger.info(f"  - 將由 {next_action} 使用真正的Google Search API執行")
     
-    return next_action
+    # 將執行計劃傳遞給執行流程，讓Google Flow知道要執行什麼
+    return {
+        "next_action": next_action,
+        "strategic_plan": execution_plan,  # 傳遞執行計劃給執行流程
+    }

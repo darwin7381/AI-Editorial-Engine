@@ -17,9 +17,9 @@ dependencies = [
     "langchain-google-genai>=2.0.5",
     "langchain-tavily>=0.2.11",
     "google-genai>=0.6.0",
-    "langgraph>=0.6.5",
-    "langgraph-api>=0.2.134",
-    "langgraph-cli[inmem]>=0.3.6",
+    "langgraph>=0.6.6",
+    "langgraph-api>=0.4.11",
+    "langgraph-cli[inmem]>=0.4.2",
 
     "langserve>=0.3.1",
     "langsmith>=0.4.14",

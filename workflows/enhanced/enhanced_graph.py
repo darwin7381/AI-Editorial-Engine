@@ -20,8 +20,8 @@ from workflows.enhanced.enhanced_state import (
 from workflows.enhanced.intent_understanding import intent_understanding
 from workflows.enhanced.strategic_reasoning import strategic_reasoning, intelligent_action_selector
 from workflows.enhanced.intelligent_observing import intelligent_observing, should_continue_enhanced
-from workflows.enhanced.google_subgraph_fixed import create_google_subgraph_without_finalize
-from workflows.enhanced.editorial_subgraph import create_editorial_subgraph
+from workflows.enhanced.google_subgraph import create_google_subgraph
+from workflows.enhanced.synthesis_flow import create_synthesis_subgraph
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,10 @@ def enhanced_finalize_answer(state: EnhancedOverallState, config: RunnableConfig
     原始用戶請求：{original_request}
 
     收集的研究結果：
-    {chr(10).join(web_results)}
+    {chr(10).join([
+        item.get("content", str(item)) if isinstance(item, dict) else str(item) 
+        for item in web_results
+    ])}
 
     編輯上下文資訊：
     {editorial_context}
@@ -101,9 +104,9 @@ def create_enhanced_research_system():
     一步到位實現 Enhanced ReAct 架構
     """
     
-    # 創建子圖（使用修正版，不包含 finalize_answer）
-    google_flow = create_google_subgraph_without_finalize()
-    editorial_flow = create_editorial_subgraph()
+    # 創建子圖
+    google_flow = create_google_subgraph()
+    synthesis_flow = create_synthesis_subgraph()
     
     # 創建主圖
     builder = StateGraph(EnhancedOverallState)
@@ -111,11 +114,12 @@ def create_enhanced_research_system():
     # ReAct 主循環節點（分離架構）
     builder.add_node("intent_understanding", intent_understanding)
     builder.add_node("strategic_reasoning", strategic_reasoning)
+    builder.add_node("acting", intelligent_action_selector)  # 獨立的 Acting 節點
     builder.add_node("observing", intelligent_observing)
     
     # 各種執行流程
     builder.add_node("google_flow", google_flow)
-    builder.add_node("editorial_flow", editorial_flow)
+    builder.add_node("synthesis_flow", synthesis_flow)
     
     # 最終答案生成
     builder.add_node("finalize_answer", enhanced_finalize_answer)
@@ -123,27 +127,28 @@ def create_enhanced_research_system():
     # Enhanced 流程連接
     builder.add_edge(START, "intent_understanding")
     builder.add_edge("intent_understanding", "strategic_reasoning")
+    builder.add_edge("strategic_reasoning", "acting")  # Strategic Reasoning → Acting
     
-    # 條件路由：從策略推理到各種行動
+    # 條件路由：從 Acting 到各種執行流程（不包括 finalize_answer）
     builder.add_conditional_edges(
-        "strategic_reasoning", 
-        intelligent_action_selector,
+        "acting", 
+        lambda state: state.get("next_action", "google_flow"),
         [
             "google_flow", 
-            "editorial_flow",
-            "finalize_answer"
+            "synthesis_flow"  # 暫時只保留有效的流程
         ]
     )
     
     # 所有行動都導向觀察
-    builder.add_edge(["google_flow", "editorial_flow"], "observing")
+    builder.add_edge("google_flow", "observing")
+    builder.add_edge("synthesis_flow", "observing")
     
     # 循環控制
     builder.add_conditional_edges(
         "observing", 
         should_continue_enhanced, 
         {
-            "strategic_reasoning": "strategic_reasoning",  # 回到策略推理，不重新理解意圖
+            "strategic_reasoning": "strategic_reasoning",  # 回到策略推理
             "finalize_answer": "finalize_answer"
         }
     )
@@ -165,7 +170,11 @@ def setup_production_system():
 
 
 # 創建主圖實例（不使用 checkpointer 以支持 LangGraph Studio）
-enhanced_graph = create_enhanced_research_system().compile()
+# 強制重新編譯以確保包含所有新的流程
+def _create_fresh_graph():
+    return create_enhanced_research_system().compile()
+
+enhanced_graph = _create_fresh_graph()
 
 
 def run_enhanced_research(user_question: str, user_id: str = "default_user"):
